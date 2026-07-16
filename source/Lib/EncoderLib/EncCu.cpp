@@ -23123,6 +23123,14 @@ void EncCu::xNnifDualRdProbe( CodingStructure *&tempCS, Partitioner &partitioner
   {
     return;
   }
+  // yvvyee: luma-tree CUs with sane luma geometry ONLY. Low-TId inter frames can
+  // yvvyee: use the inter-slice separate tree; a chroma-tree CU here has invalid
+  // yvvyee: luma geometry, and sizing PelStorage / the MotionInfo backup from it
+  // yvvyee: requests a bogus huge allocation that fills all RAM (kernel OOM).
+  if (partitioner.chType != CH_L)
+  {
+    return;
+  }
   CodingUnit* cu = tempCS->getCU(partitioner.chType);
   if (cu == nullptr || cu->firstPU == nullptr || !CU::isInter(*cu))
   {
@@ -23130,7 +23138,9 @@ void EncCu::xNnifDualRdProbe( CodingStructure *&tempCS, Partitioner &partitioner
   }
   PredictionUnit& pu = *cu->firstPU;
   if (cu->affine || CU::isIBC(*cu) || cu->geoFlag || pu.ciipFlag
-      || cu->lwidth() < 8 || cu->lheight() < 8)
+      || !cu->Y().valid()
+      || cu->lwidth() < 8 || cu->lheight() < 8
+      || cu->lwidth() > 128 || cu->lheight() > 128)
   {
     return;
   }
@@ -23146,6 +23156,9 @@ void EncCu::xNnifDualRdProbe( CodingStructure *&tempCS, Partitioner &partitioner
   {
     return;
   }
+  // yvvyee: defensive: clear any stale pending log-prob from an aborted probe so
+  // yvvyee: the autograd graph can never accumulate across probes
+  tr.dropPending();
 
   // yvvyee: full state snapshot. encodeResAndCalcRdInterCU CONSUMES the entry
   // yvvyee: CABAC-estimator ctx (it does not restore it), motionCompensation can
@@ -23153,12 +23166,29 @@ void EncCu::xNnifDualRdProbe( CodingStructure *&tempCS, Partitioner &partitioner
   // yvvyee: field, and the prediction buffer is overwritten. All of it is snapped
   // yvvyee: here and restored so (a) both arms start from identical state and
   // yvvyee: (b) the main encoding path stays bit-exact.
+  // yvvyee: optional forensic trace (env NNIF_PROBE_LOG): one flushed line per
+  // yvvyee: probe; after a kill, the last line names the culprit CU.
+  static const bool probeLog = std::getenv("NNIF_PROBE_LOG") != nullptr;
+  if (probeLog)
+  {
+    std::fprintf(stderr, "[NNIF PROBE] poc=%d cu=(%d,%d %dx%d) tid=%d\n",
+                 cu->slice->getPOC(), cu->lx(), cu->ly(), cu->lwidth(), cu->lheight(),
+                 cu->slice->getTLayer());
+    std::fflush(stderr);
+  }
+
   const TempCtx ctxStart(m_ctxCache, m_CABACEstimator->getCtx());
   CodingUnit     cuBackup;
   PredictionUnit puBackup;
   cuBackup = *cu;
   puBackup = pu;
   MotionBuf mb = tempCS->getMotionBuf(*cu);
+  // yvvyee: hard sanity on the motion-field view before sizing the backup
+  if (mb.buf == nullptr || mb.width <= 0 || mb.height <= 0
+      || mb.width > (128 >> 2) || mb.height > (128 >> 2))
+  {
+    return;
+  }
   std::vector<MotionInfo> mbBackup((size_t) mb.width * mb.height);
   for (int y = 0; y < mb.height; y++)
   {
