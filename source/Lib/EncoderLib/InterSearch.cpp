@@ -37,6 +37,8 @@
 
 #include "InterSearch.h"
 
+// yvvyee: NN fractional-interpolation headroom probe (env-gated instrumentation)
+#include "HeadroomProbe.h"
 
 #include "CommonLib/CommonDef.h"
 #include "CommonLib/Rom.h"
@@ -10501,11 +10503,40 @@ void InterSearch::xPatternSearchFracDIF(
 #ifdef USE_NN_ME
   if (m_pcEncCfg->getUseNNME())
   {
+    // yvvyee: headroom probe — compute the DCTIF ME cost on the same block (temps)
+    // yvvyee: and record NN vs DCTIF; encoding proceeds with the NN result.
+    if (g_nnmeHeadroom.enabled())
+    {
+      Mv         dctifHalf, dctifQter;
+      Distortion dctifCost = 0;
+      xPatternSearchFracDIF_DCTIF(pu, eRefPicList, iRefIdx, cStruct, rcMvInt, dctifHalf, dctifQter, dctifCost);
+      xPatternSearchFracDIF_NN   (pu, eRefPicList, iRefIdx, cStruct, rcMvInt, rcMvHalf, rcMvQter, ruiCost);
+      g_nnmeHeadroom.record(pu.cu->slice->getPOC(), iRefIdx,
+                            (int) pu.lwidth(), (int) pu.lheight(), (int) cStruct.imvShift,
+                            (uint64_t) ruiCost, (uint64_t) dctifCost);
+      return;
+    }
     xPatternSearchFracDIF_NN(pu, eRefPicList, iRefIdx, cStruct, rcMvInt, rcMvHalf, rcMvQter, ruiCost);
     return;
   }
 #endif
+  // yvvyee: non-NN path uses the standard DCTIF refinement below
+  xPatternSearchFracDIF_DCTIF(pu, eRefPicList, iRefIdx, cStruct, rcMvInt, rcMvHalf, rcMvQter, ruiCost);
+}
 
+void InterSearch::xPatternSearchFracDIF_DCTIF(
+  const PredictionUnit& pu,
+  RefPicList            eRefPicList,
+  int                   iRefIdx,
+  IntTZSearchStruct&    cStruct,
+  const Mv&             rcMvInt,
+  Mv&                   rcMvHalf,
+  Mv&                   rcMvQter,
+  Distortion&           ruiCost
+)
+{
+  // yvvyee: standard DCTIF fractional refinement (extracted verbatim from the
+  // yvvyee: original xPatternSearchFracDIF body; behavior unchanged).
   //  Reference pattern initialization (integer scale)
   int         iOffset    = rcMvInt.getHor() + rcMvInt.getVer() * cStruct.iRefStride;
   CPelBuf cPatternRoi(cStruct.piRefY + iOffset, cStruct.iRefStride, *cStruct.pcPatternKey);

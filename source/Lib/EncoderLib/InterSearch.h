@@ -1672,7 +1672,19 @@ protected:
                                     const Mv&             rcMvInt,
                                     Mv&                   rcMvHalf,
                                     Mv&                   rcMvQter,
-                                    Distortion&           ruiCost                             
+                                    Distortion&           ruiCost
+                                  );
+
+  // yvvyee: standard DCTIF fractional refinement, extracted so it can be run
+  // yvvyee: alongside the NN path for the headroom probe (same signature).
+  void xPatternSearchFracDIF_DCTIF( const PredictionUnit& pu,
+                                    RefPicList            eRefPicList,
+                                    int                   iRefIdx,
+                                    IntTZSearchStruct&    cStruct,
+                                    const Mv&             rcMvInt,
+                                    Mv&                   rcMvHalf,
+                                    Mv&                   rcMvQter,
+                                    Distortion&           ruiCost
                                   );
 
   void xPredAffineInterSearch     ( PredictionUnit&       pu,
