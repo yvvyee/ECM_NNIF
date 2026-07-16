@@ -162,6 +162,7 @@ public:
 private:
   CoeffFirTrainer();
   void ensureTelemetryOpen();
+  void dumpLutLocked(const std::string& path);   // yvvyee: caller holds m_mutex
 
   CoeffFirNet                          m_net{ nullptr };
   std::unique_ptr<torch::optim::Adam>  m_opt;

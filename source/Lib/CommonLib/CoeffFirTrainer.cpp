@@ -260,8 +260,16 @@ void CoeffFirTrainer::update(double reward)
   }
   if (m_ckptEvery > 0 && m_updates % m_ckptEvery == 0)
   {
-    const std::string path = (m_dir.empty() ? std::string(".") : m_dir) + "/nnif_ckpt.pt";
-    torch::save(m_net, path);
+    // yvvyee: checkpoint + LUT + telemetry flush happen HERE (while the process
+    // yvvyee: is alive), never in the static destructor: at exit-handler time
+    // yvvyee: libtorch's own globals are already torn down and any conv2d call
+    // yvvyee: segfaults (confirmed by gdb), and an OOM kill would lose buffered
+    // yvvyee: CSV rows. Losing at most ckptEvery-1 trailing updates is accepted.
+    const std::string base = m_dir.empty() ? std::string(".") : m_dir;
+    torch::save(m_net, base + "/nnif_ckpt.pt");
+    dumpLutLocked(base + "/nnif_lut.bin");
+    if (m_csv.is_open()) { m_csv.flush(); }
+    if (m_dualCsv.is_open()) { m_dualCsv.flush(); }
   }
 }
 
@@ -343,15 +351,16 @@ bool CoeffFirTrainer::loadCheckpoint()
 
 CoeffFirTrainer::~CoeffFirTrainer()
 {
+  // yvvyee: NO torch calls here. This destructor runs from the exit handlers,
+  // yvvyee: after libtorch's own globals may already be destroyed; torch::save
+  // yvvyee: or conv2d at this point segfaults (gdb-confirmed). Checkpoint and
+  // yvvyee: LUT are persisted periodically inside update() instead.
   if (m_trainOn && m_updates > 0)
   {
-    const std::string path = m_dir + "/nnif_ckpt.pt";
-    torch::save(m_net, path);
     std::fprintf(stderr,
-      "[NNIF TRAIN] exit: updates=%lld NN_win=%.2f%% rewardEMA=%.3f ckpt=%s\n",
+      "[NNIF TRAIN] exit: updates=%lld NN_win=%.2f%% rewardEMA=%.3f (ckpt/LUT saved every %lld updates in %s)\n",
       (long long) m_updates, m_updates ? 100.0 * m_nnWins / m_updates : 0.0,
-      m_rMean, path.c_str());
-    dumpLut(m_dir + "/nnif_lut.bin");   // yvvyee: always leave a fresh LUT beside the ckpt
+      m_rMean, (long long) m_ckptEvery, m_dir.c_str());
   }
   if (m_csv.is_open()) { m_csv.close(); }
   if (m_dualCsv.is_open()) { m_dualCsv.close(); }
@@ -360,6 +369,11 @@ CoeffFirTrainer::~CoeffFirTrainer()
 void CoeffFirTrainer::dumpLut(const std::string& path)
 {
   std::lock_guard<std::mutex> lock(m_mutex);
+  dumpLutLocked(path);
+}
+
+void CoeffFirTrainer::dumpLutLocked(const std::string& path)
+{
   torch::NoGradGuard ng;
 
   // yvvyee: one forward over the whole grid: rows enumerate (gmag, gori, qp)
