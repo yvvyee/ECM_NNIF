@@ -1,0 +1,61 @@
+# ===== Build artifacts =====
+/bin/
+/lib/
+/build/
+/cmake-build-debug/
+/cmake-build-release/
+/cmake-build-nnme/
+*.o
+*.a
+*.so
+*.d
+core
+deploy
+CMakeCache.txt
+CMakeFiles/
+
+# ===== Encoding / experiment outputs =====
+out_*.bin
+out_*.log
+dec.yuv
+rec.yuv
+str.bin
+*.yuv
+/out/
+/exp/
+*.tmp
+
+# ===== NN model weights (large; managed outside git) =====
+*.pt
+*.jit.pt
+*.npz
+*.onnx
+
+# ===== IDE / editor =====
+.idea/
+.vs/
+.vscode/
+.cproject
+.project
+.pydevproject
+*.sdf
+*.suo
+*.user
+
+# ===== Python =====
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# ===== LaTeX build (doc) =====
+*.blg
+*.bbl
+/doc/_minted-software-manual/
+
+# ===== Agent / OMC state =====
+.omc/
+.omg/
+
+# ===== OS =====
+.DS_Store
+Thumbs.db
