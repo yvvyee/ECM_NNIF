@@ -720,6 +720,12 @@ protected:
 #else
   void xCheckRDCostMergeGeo2Nx2N(CodingStructure *&tempCS, CodingStructure *&bestCS, Partitioner &pm, const EncTestMode& encTestMode);
 #endif
+#ifdef USE_NN_ME
+  // yvvyee: measurement-only dual-RD probe: same CU coded once with DCTIF and
+  // yvvyee: once with sampled NN taps under the real residual RD; feeds the
+  // yvvyee: in-encoder policy-gradient trainer and leaves tempCS untouched.
+  void xNnifDualRdProbe( CodingStructure *&tempCS, Partitioner &partitioner );
+#endif
   void xEncodeInterResidual(   CodingStructure *&tempCS
                              , CodingStructure *&bestCS
                              , Partitioner &partitioner

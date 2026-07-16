@@ -45,6 +45,9 @@
 #include "CommonLib/Picture.h"
 #include "CommonLib/UnitTools.h"
 #include "MCTS.h"
+#ifdef USE_NN_ME
+#include "CommonLib/CoeffFirTrainer.h"   // yvvyee: NNIF dual-RD training probe
+#endif
 
 
 #include "CommonLib/dtrace_buffer.h"
@@ -23104,6 +23107,124 @@ Distortion EncCu::getDistortionDb( CodingStructure &cs, CPelBuf org, CPelBuf rec
   return dist;
 }
 
+#ifdef USE_NN_ME
+// yvvyee: Measurement-only dual-RD probe for in-encoder training. For an eligible
+// yvvyee: inter CU the prediction is regenerated twice through IDENTICAL plain-MC
+// yvvyee: pipelines, once with DCTIF and once with sampled NN taps, and each arm
+// yvvyee: runs the full residual RD (transform/quant/CABAC bit estimate). The
+// yvvyee: reward is therefore the encoder's real J = D + lambda*R difference
+// yvvyee: caused by the interpolation filter alone. encodeResAndCalcRdInterCU is
+// yvvyee: CABAC-ctx-neutral, and tempCS (TUs/pred/cost) is fully restored, so the
+// yvvyee: main encoding path is unaffected by the probe.
+void EncCu::xNnifDualRdProbe( CodingStructure *&tempCS, Partitioner &partitioner )
+{
+  CoeffFirTrainer& tr = CoeffFirTrainer::instance();
+  if (!tr.trainEnabled())
+  {
+    return;
+  }
+  CodingUnit* cu = tempCS->getCU(partitioner.chType);
+  if (cu == nullptr || cu->firstPU == nullptr || !CU::isInter(*cu))
+  {
+    return;
+  }
+  PredictionUnit& pu = *cu->firstPU;
+  if (cu->affine || CU::isIBC(*cu) || cu->geoFlag || pu.ciipFlag
+      || cu->lwidth() < 8 || cu->lheight() < 8)
+  {
+    return;
+  }
+  bool hasFrac = false;
+  for (int l = 0; l < NUM_REF_PIC_LIST_01; l++)
+  {
+    if (pu.refIdx[l] >= 0 && ((pu.mv[l].getHor() & 15) != 0 || (pu.mv[l].getVer() & 15) != 0))
+    {
+      hasFrac = true;
+    }
+  }
+  if (!hasFrac || !tr.probeGate())
+  {
+    return;
+  }
+
+  // yvvyee: full state snapshot. encodeResAndCalcRdInterCU CONSUMES the entry
+  // yvvyee: CABAC-estimator ctx (it does not restore it), motionCompensation can
+  // yvvyee: refine MVs/flags in the PU and span refined motion into the cs motion
+  // yvvyee: field, and the prediction buffer is overwritten. All of it is snapped
+  // yvvyee: here and restored so (a) both arms start from identical state and
+  // yvvyee: (b) the main encoding path stays bit-exact.
+  const TempCtx ctxStart(m_ctxCache, m_CABACEstimator->getCtx());
+  CodingUnit     cuBackup;
+  PredictionUnit puBackup;
+  cuBackup = *cu;
+  puBackup = pu;
+  MotionBuf mb = tempCS->getMotionBuf(*cu);
+  std::vector<MotionInfo> mbBackup((size_t) mb.width * mb.height);
+  for (int y = 0; y < mb.height; y++)
+  {
+    std::memcpy(&mbBackup[(size_t) y * mb.width], mb.buf + (size_t) y * mb.stride,
+                sizeof(MotionInfo) * mb.width);
+  }
+  PelStorage saved;
+  saved.create(*cu);
+  saved.copyFrom(tempCS->getPredBuf(*cu));
+
+  // yvvyee: reset to the snapshot so each arm sees identical starting state
+  auto resetToSnapshot = [&]()
+  {
+    tempCS->clearTUs();
+    tempCS->dist         = 0;
+    tempCS->fracBits     = 0;
+    tempCS->cost         = MAX_DOUBLE;
+    tempCS->costDbOffset = 0;
+    *cu = cuBackup;
+    pu  = puBackup;
+    for (int y = 0; y < mb.height; y++)
+    {
+      std::memcpy(mb.buf + (size_t) y * mb.stride, &mbBackup[(size_t) y * mb.width],
+                  sizeof(MotionInfo) * mb.width);
+    }
+    m_CABACEstimator->getCtx() = ctxStart;
+  };
+
+  // yvvyee: arm A -- plain MC with DCTIF, full residual RD
+  resetToSnapshot();
+  g_nnifInterpMode = NNIF_INTERP_OFF;
+  m_pcInterSearch->motionCompensation(pu);
+  m_pcInterSearch->encodeResAndCalcRdInterCU(*tempCS, partitioner, false);
+  const double   jD = tempCS->cost;
+  const uint64_t dD = (uint64_t) tempCS->dist;
+  const uint64_t rD = (uint64_t) tempCS->fracBits;
+
+  // yvvyee: arm B -- identical pipeline, sampled NN taps in the luma fractional MC
+  resetToSnapshot();
+  g_nnifInterpMode = NNIF_INTERP_SAMPLE;
+  m_pcInterSearch->motionCompensation(pu);
+  g_nnifInterpMode = NNIF_INTERP_OFF;
+  m_pcInterSearch->encodeResAndCalcRdInterCU(*tempCS, partitioner, false);
+  const double   jN = tempCS->cost;
+  const uint64_t dN = (uint64_t) tempCS->dist;
+  const uint64_t rN = (uint64_t) tempCS->fracBits;
+
+  // yvvyee: leave no trace for the main path
+  resetToSnapshot();
+  tempCS->getPredBuf(*cu).copyFrom(saved);
+  saved.destroy();
+
+  if (jD < MAX_DOUBLE && jN < MAX_DOUBLE && jD > 0.0)
+  {
+    // yvvyee: scale-free reward, positive when the NN taps beat DCTIF on real RD
+    tr.update((jD - jN) / jD);
+    tr.logDualRd(cu->slice->getPOC(), cu->lx(), cu->ly(), cu->lwidth(), cu->lheight(),
+                 cu->slice->getSliceQp(), dD, rD, jD, dN, rN, jN);
+  }
+  else
+  {
+    tr.dropPending();
+  }
+}
+#endif
+
 void EncCu::xEncodeInterResidual(   CodingStructure *&tempCS
                                   , CodingStructure *&bestCS
                                   , Partitioner &partitioner
@@ -23201,6 +23322,13 @@ void EncCu::xEncodeInterResidual(   CodingStructure *&tempCS
       }
     }
   }
+#ifdef USE_NN_ME
+  // yvvyee: in-encoder training: dual-RD probe once per candidate (pass 0 only)
+  if (residualPass == 0)
+  {
+    xNnifDualRdProbe(tempCS, partitioner);
+  }
+#endif
 #if JVET_AA0133_INTER_MTS_OPT
   m_pcInterSearch->setBestCost(bestCS->cost);
   cu->mtsFlag = false;

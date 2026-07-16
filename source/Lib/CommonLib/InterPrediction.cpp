@@ -40,6 +40,10 @@
 #include "Buffer.h"
 #include "UnitTools.h"
 #include "MCTS.h"
+#ifdef USE_NN_ME
+#include "CoeffFirTrainer.h"   // yvvyee: NNIF coefficient-filter routing for dual-RD training
+#include <cmath>
+#endif
 
 #include <memory.h>
 #include <algorithm>
@@ -4075,7 +4079,61 @@ void InterPrediction::xPredInterBlk ( const ComponentID& compID, const Predictio
 #endif
     // NN-based luma MC: look up precomputed 16x buffer instead of DCT-IF
 #ifdef USE_NN_ME
-    if (m_pNNMCModel != nullptr && compID == COMPONENT_Y && !isIBC
+    // yvvyee: NNIF dual-RD routing: when the EncCu training/eval pass enables it,
+    // yvvyee: the luma fractional MC uses the coefficient-prediction filter
+    // yvvyee: (ECM 12-tap + learned per-pixel residual taps) instead of DCTIF.
+    // yvvyee: v1 excludes affine/IBC/DMVR/BDOF/alt-hpel/bilinear paths, which
+    // yvvyee: keep DCTIF in BOTH passes so the RD difference isolates the filter.
+    // yvvyee: NNIF_LUT deployment mode (NN-free) shares the exact eligibility
+    // yvvyee: conditions of the training hook so coverage is identical.
+    const bool nnifLutActive = NnifLut::instance().enabled();
+    if ((g_nnifInterpMode != NNIF_INTERP_OFF || nnifLutActive) && compID == COMPONENT_Y && !isIBC
+        && !bilinearMC && !bioApplied && dmvrWidth == 0 && !pu.cu->affine
+        && filterIdx == 0 && !useAltHpelIf && (xFrac != 0 || yFrac != 0)
+        && backupWidth >= 8 && backupHeight >= 8)
+    {
+      // yvvyee: padded integer-pel patch origin: 5 rows/cols above-left of the
+      // yvvyee: block's integer position (12-tap offsets -5..+6)
+      const Pel* p0 = refBuf.buf - NNIF_CENTER * refBuf.stride - NNIF_CENTER;
+      std::vector<float> predF((size_t) backupWidth * backupHeight);
+      if (nnifLutActive)
+      {
+        NnifLut::instance().predictBlock(p0, (int) refBuf.stride,
+            backupWidth, backupHeight, yFrac, xFrac, pu.cu->slice->getSliceQp(),
+            clpRng.bd, predF.data());
+      }
+      else
+      {
+        CoeffFirTrainer::instance().predictBlock(p0, (int) refBuf.stride,
+            backupWidth, backupHeight, yFrac, xFrac, pu.cu->slice->getSliceQp(),
+            clpRng.bd, g_nnifInterpMode == NNIF_INTERP_SAMPLE, predF.data());
+      }
+      Pel* dst = dstBuf.buf;
+      if (rndRes)
+      {
+        for (int i = 0; i < backupHeight; i++, dst += dstBuf.stride)
+        {
+          for (int j = 0; j < backupWidth; j++)
+          {
+            dst[j] = ClipPel((Pel) std::lround(predF[(size_t) i * backupWidth + j]), clpRng);
+          }
+        }
+      }
+      else
+      {
+        // yvvyee: bi-pred keeps the IF intermediate precision (val<<shift - offset)
+        const int shift = IF_INTERNAL_PREC - clpRng.bd;
+        for (int i = 0; i < backupHeight; i++, dst += dstBuf.stride)
+        {
+          for (int j = 0; j < backupWidth; j++)
+          {
+            dst[j] = (Pel) (std::lround(predF[(size_t) i * backupWidth + j] * (1 << shift))
+                            - IF_INTERNAL_OFFS);
+          }
+        }
+      }
+    }
+    else if (m_pNNMCModel != nullptr && compID == COMPONENT_Y && !isIBC
         && !bilinearMC && !bioApplied && (xFrac != 0 || yFrac != 0))
     {
       refPic->generateNNSubPelQPEL(m_pNNMCModel, refPic->getLossyQPValue());

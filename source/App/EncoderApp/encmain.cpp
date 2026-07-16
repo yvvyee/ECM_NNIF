@@ -43,6 +43,9 @@
 #include "EncoderLib/EncLibCommon.h"
 #include "EncApp.h"
 #include "Utilities/program_options_lite.h"
+#ifdef USE_NN_ME
+#include "CommonLib/CoeffFirTrainer.h"   // yvvyee: NNIF_SELFTEST hook
+#endif
 
 //! \ingroup EncoderApp
 //! \{
@@ -83,6 +86,19 @@ static void printMacroSettings()
 
 int main(int argc, char* argv[])
 {
+#ifdef USE_NN_ME
+  // yvvyee: run the CoeffFirTrainer sanity test and exit when NNIF_SELFTEST is set
+  if (std::getenv("NNIF_SELFTEST"))
+  {
+    return CoeffFirTrainer::selfTest();
+  }
+  // yvvyee: standalone LUT bake: load the checkpoint (via NNIF_TRAIN dir), dump, exit
+  if (const char* lutOut = std::getenv("NNIF_DUMP_LUT"))
+  {
+    CoeffFirTrainer::instance().dumpLut(lutOut);
+    return 0;
+  }
+#endif
   // print information
   fprintf( stdout, "\n" );
   fprintf( stdout, "VVCSoftware: ECM Encoder Version %s (VTM-%s) ", ECM_VERSION, VTM_VERSION );
