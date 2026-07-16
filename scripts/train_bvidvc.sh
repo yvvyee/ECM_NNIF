@@ -5,12 +5,20 @@
 # yvvyee: to sequence (auto-resume in CoeffFirTrainer). QP rotates over the CTC set.
 # yvvyee: Usage: scripts/train_bvidvc.sh [out_dir]
 # yvvyee: Env:   NNIF_FRAMES (default 64), NNIF_DATA (default $HOME/SSD/dataset/BVI-DVC/YUV),
-# yvvyee:        NNIF_PROB (default 0.25)
+# yvvyee:        NNIF_PROB (default 0.25), NNIF_CFG (default GOP16 cfg -- ECM 4K with
+# yvvyee:        GOP32 keeps ~33 pictures in flight at ~4 GB each and kernel-OOMs
+# yvvyee:        even on a 125 GB machine; GOP16 halves the in-flight footprint)
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$(ls "$ROOT"/bin/*/gcc-*/x86_64/release/EncoderApp 2>/dev/null | head -1)"
-CFG="$ROOT/cfg/encoder_randomaccess_ecm_fast.cfg"
+# yvvyee: default = fast tool settings + GOP16 structure override (layered -c);
+# yvvyee: NNIF_CFG replaces the whole stack with a single cfg when set
+if [ -n "${NNIF_CFG:-}" ]; then
+  CFGARGS=(-c "$NNIF_CFG")
+else
+  CFGARGS=(-c "$ROOT/cfg/encoder_randomaccess_ecm_fast.cfg" -c "$ROOT/cfg/nnif_gop16_override.cfg")
+fi
 DATA="${NNIF_DATA:-$HOME/SSD/dataset/BVI-DVC/YUV}"
 FRAMES="${NNIF_FRAMES:-64}"
 OUT="${1:-$ROOT/train_out}"
@@ -34,7 +42,7 @@ for f in "$DATA"/*.yuv; do
   fi
   echo "[$(date '+%m-%d %H:%M:%S')] seq#$i $name ${wdt}x${hgt}@${fps} qp$qp f$FRAMES"
   NNIF_TRAIN="$OUT" NNIF_PROB="${NNIF_PROB:-0.25}" \
-    "$BIN" -c "$CFG" -i "$f" -wdt "$wdt" -hgt "$hgt" -fr "$fps" -f "$FRAMES" -q "$qp" \
+    "$BIN" "${CFGARGS[@]}" -i "$f" -wdt "$wdt" -hgt "$hgt" -fr "$fps" -f "$FRAMES" -q "$qp" \
     --InputBitDepth=10 --IntraPeriod=32 -b /dev/null -o "" > "$log" 2>&1
   grep -a "NNIF TRAIN. exit" "$log" || echo "  (no trainer exit line, check $log)"
 done
